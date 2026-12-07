@@ -302,33 +302,53 @@ class AtmNetworkClient(private val context: Context) {
             return@withContext results.distinctBy { "${it.stop.description}_${it.stop.code}" }
         }
 
-    // 2. Tempi reali per singola fermata via proxy.ashx
+    // Ultimo errore dei tempi reali, per mostrare un messaggio utile nel widget
+    @Volatile var lastLiveError: String? = null
+        private set
+
+    private fun liveRequest(builder: Request.Builder): Request = builder
+        .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+        .header("Accept", "application/json, text/plain, */*")
+        .header("Accept-Language", "it-IT,it;q=0.9,en;q=0.8")
+        .header("Origin", "https://giromilano.atm.it")
+        .header("Referer", "https://giromilano.atm.it/")
+        .build()
+
+    private fun tryLive(request: Request): StopDetailsResponse? =
+        try {
+            httpClient.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                when {
+                    !resp.isSuccessful -> { lastLiveError = "HTTP ${resp.code}"; null }
+                    !body.trimStart().startsWith("{") -> {
+                        lastLiveError = if (body.contains("denied", ignoreCase = true)) "accesso negato" else "risposta non JSON"
+                        null
+                    }
+                    else -> gson.fromJson(body, StopDetailsResponse::class.java)
+                }
+            }
+        } catch (e: Exception) {
+            lastLiveError = e.message ?: e.javaClass.simpleName
+            null
+        }
+
+    // 2. Tempi reali per singola fermata: endpoint attuale di GiroMilano, poi quello vecchio
     suspend fun getStopLiveDetails(stopCode: String): StopDetailsResponse? =
         withContext(Dispatchers.IO) {
             if (stopCode.isBlank()) return@withContext null
-            try {
-                val formBody = FormBody.Builder()
-                    .add("url", "tpportal/geodata/pois/stops/$stopCode")
-                    .build()
+            val code = URLEncoder.encode(stopCode.trim(), "UTF-8")
 
-                val request = Request.Builder()
-                    .url("https://giromilano.atm.it/proxy.ashx")
-                    .post(formBody)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
-                    .header("Origin", "https://giromilano.atm.it")
-                    .header("Referer", "https://giromilano.atm.it/")
-                    .header("X-Requested-With", "XMLHttpRequest")
-                    .build()
+            val current = tryLive(liveRequest(Request.Builder()
+                .url("https://giromilano.atm.it/proxy.tpportal/api/tpPortal/geodata/pois/stops/$code")
+                .get()))
+            if (current != null) { lastLiveError = null; return@withContext current }
 
-                httpClient.newCall(request).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext null
-                    val body = resp.body?.string() ?: return@withContext null
-                    if (!body.trim().startsWith("{")) return@withContext null
-                    gson.fromJson(body, StopDetailsResponse::class.java)
-                }
-            } catch (_: Exception) {
-                null
-            }
+            val legacy = tryLive(liveRequest(Request.Builder()
+                .url("https://giromilano.atm.it/proxy.ashx")
+                .post(FormBody.Builder().add("url", "tpportal/geodata/pois/stops/$code").build())
+                .header("X-Requested-With", "XMLHttpRequest")))
+            if (legacy != null) lastLiveError = null
+            legacy
         }
 
     companion object {

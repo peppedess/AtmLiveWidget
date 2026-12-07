@@ -106,7 +106,12 @@ class TransitRepository(private val context: Context) {
                         }
                     }.awaitAll().flatten()
                 }
-                Result.success(items.take(12))
+                val liveError = client.lastLiveError
+                if (items.isEmpty() && liveError != null) {
+                    Result.failure(Exception("Tempi ATM non disponibili ($liveError)"))
+                } else {
+                    Result.success(items.take(12))
+                }
             }
             result ?: Result.failure(Exception("Rete lenta: tocca ↻ per riprovare"))
         } catch (e: Exception) {
