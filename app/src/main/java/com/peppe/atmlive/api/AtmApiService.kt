@@ -8,6 +8,9 @@ import com.peppe.atmlive.model.AtmStop
 import com.peppe.atmlive.model.StopDetailsResponse
 import com.peppe.atmlive.model.StopLocation
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
 import okhttp3.FormBody
@@ -68,6 +71,10 @@ class AtmNetworkClient(context: Context) {
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
+    // Tempi massimi per singola chiamata: il widget ha ~8.5s in tutto
+    private val atmProxyClient = httpClient.newBuilder().callTimeout(3, TimeUnit.SECONDS).build()
+    private val overpassClient = httpClient.newBuilder().callTimeout(5, TimeUnit.SECONDS).build()
+
     data class EnrichedStop(
         val stop: AtmStop,
         val osmLines: List<String>
@@ -78,12 +85,25 @@ class AtmNetworkClient(context: Context) {
     private fun cacheKey(lat: Double, lng: Double, radiusMeters: Int): String =
         String.format(Locale.US, "stops_%.3f_%.3f_r%d", lat, lng, radiusMeters)
 
-    private fun saveCache(key: String, list: List<EnrichedStop>) {
+    private fun saveCache(key: String, lat: Double, lng: Double, list: List<EnrichedStop>) {
         if (list.isEmpty()) return
+        val json = gson.toJson(list)
         prefs.edit()
-            .putString(key, gson.toJson(list))
+            .putString(key, json)
             .putLong("${key}_ts", System.currentTimeMillis())
+            .putString(LAST_KEY, json)
+            .putString("${LAST_KEY}_pos", String.format(Locale.US, "%f,%f", lat, lng))
             .apply()
+    }
+
+    // Ultimo risultato buono, usato se siamo entro LAST_MAX_DIST_M da dove è stato preso
+    private fun loadLastNearby(lat: Double, lng: Double): List<EnrichedStop> {
+        val pos = prefs.getString("${LAST_KEY}_pos", null)?.split(",") ?: return emptyList()
+        val lastLat = pos.getOrNull(0)?.toDoubleOrNull() ?: return emptyList()
+        val lastLng = pos.getOrNull(1)?.toDoubleOrNull() ?: return emptyList()
+        val dist = FloatArray(1)
+        android.location.Location.distanceBetween(lat, lng, lastLat, lastLng, dist)
+        return if (dist[0] <= LAST_MAX_DIST_M) loadCache(LAST_KEY) else emptyList()
     }
 
     private fun loadCache(key: String): List<EnrichedStop> {
@@ -120,10 +140,12 @@ class AtmNetworkClient(context: Context) {
             }
 
             if (fresh.isNotEmpty()) {
-                saveCache(key, fresh)
+                saveCache(key, lat, lng, fresh)
                 return@withContext fresh
             }
             if (cached.isNotEmpty()) return@withContext cached // meglio dati vecchi che niente
+            val lastNearby = loadLastNearby(lat, lng)
+            if (lastNearby.isNotEmpty()) return@withContext lastNearby
             overpassError?.let { throw it }
             emptyList()
         }
@@ -146,7 +168,7 @@ class AtmNetworkClient(context: Context) {
                     .header("X-Requested-With", "XMLHttpRequest")
                     .build()
 
-                httpClient.newCall(request).execute().use { resp ->
+                atmProxyClient.newCall(request).execute().use { resp ->
                     if (!resp.isSuccessful) return@withContext emptyList()
                     val body = resp.body?.string() ?: return@withContext emptyList()
                     if (!body.trim().startsWith("{")) return@withContext emptyList()
@@ -167,99 +189,110 @@ class AtmNetworkClient(context: Context) {
             }
         }
 
-    // 1B. Failover su più server Overpass (evita 502 Bad Gateway)
+    // 1B. Overpass: interroga tutti i mirror IN PARALLELO, vince la prima risposta valida
+    private suspend fun raceOverpass(query: String): String = coroutineScope {
+        val encodedBody = "data=" + URLEncoder.encode(query, "UTF-8")
+        val calls = OVERPASS_MIRRORS.map { mirror ->
+            overpassClient.newCall(
+                Request.Builder()
+                    .url(mirror)
+                    .post(encodedBody.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                    .header("User-Agent", "AtmLiveWidget/1.0")
+                    .build()
+            )
+        }
+        val results = Channel<Result<String>>(calls.size)
+        calls.forEach { call ->
+            launch(Dispatchers.IO) {
+                results.send(runCatching {
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) throw Exception("HTTP ${resp.code}")
+                        val body = resp.body?.string() ?: throw Exception("Risposta vuota")
+                        if (!body.trimStart().startsWith("{")) throw Exception("Risposta non valida")
+                        if (body.contains("runtime error")) throw Exception("Server sovraccarico")
+                        body
+                    }
+                })
+            }
+        }
+        try {
+            var lastError: Throwable? = null
+            repeat(calls.size) {
+                val r = results.receive()
+                val body = r.getOrNull()
+                if (body != null) return@coroutineScope body
+                lastError = r.exceptionOrNull()
+            }
+            throw Exception("Server fermate occupati (${lastError?.message ?: "riprova"})")
+        } finally {
+            calls.forEach { it.cancel() } // chiude le richieste ancora in corso
+        }
+    }
+
     suspend fun getNearbyStopsOverpass(lat: Double, lng: Double, radiusMeters: Int): List<EnrichedStop> =
         withContext(Dispatchers.IO) {
-            val mirrors = listOf(
-                "https://overpass.kumi.systems/api/interpreter",
-                "https://overpass-api.de/api/interpreter",
-                "https://overpass.private.coffee/api/interpreter"
-            )
-
-            val query = "[out:json][timeout:8];(" +
+            val query = "[out:json][timeout:5];(" +
                 "node[\"public_transport\"=\"platform\"](around:$radiusMeters,$lat,$lng);" +
                 "node[\"highway\"=\"bus_stop\"](around:$radiusMeters,$lat,$lng);" +
                 "node[\"railway\"=\"tram_stop\"](around:$radiusMeters,$lat,$lng);" +
                 ")->.stops;.stops out body;rel(bn.stops)[\"type\"=\"route\"];out body;"
-            val encodedBody = "data=" + URLEncoder.encode(query, "UTF-8")
 
-            var lastError: Exception? = null
-            for (mirror in mirrors) {
-                try {
-                    val request = Request.Builder()
-                        .url(mirror)
-                        .post(encodedBody.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
-                        .header("User-Agent", "AtmLiveWidget/1.0")
-                        .build()
-
-                    val responseBody = httpClient.newCall(request).execute().use { resp ->
-                        if (!resp.isSuccessful) throw Exception("HTTP ${resp.code}")
-                        resp.body?.string() ?: throw Exception("Empty")
-                    }
-
-                    if (!responseBody.trim().startsWith("{")) continue
-
-                    val root = JsonParser.parseString(responseBody).asJsonObject
-                    val elements = root.getAsJsonArray("elements") ?: continue
-                    // Linee per fermata, ricavate dalle relation di tipo route (members)
-                    val nodeRoutes = mutableMapOf<Long, MutableSet<String>>()
-                    for (el in elements) {
-                        val obj = el.asJsonObject
-                        if (obj.get("type")?.asString != "relation") continue
-                        val lineRef = obj.getAsJsonObject("tags")?.get("ref")?.asString?.trim()
-                        if (lineRef.isNullOrEmpty()) continue
-                        val members = obj.getAsJsonArray("members") ?: continue
-                        for (m in members) {
-                            val mObj = m.asJsonObject
-                            if (mObj.get("type")?.asString != "node") continue
-                            val nodeId = mObj.get("ref")?.asLong ?: continue
-                            nodeRoutes.getOrPut(nodeId) { linkedSetOf() }.add(lineRef)
-                        }
-                    }
-
-                    val results = mutableListOf<EnrichedStop>()
-
-                    for (el in elements) {
-                        val obj = el.asJsonObject
-                        if (obj.get("type")?.asString != "node") continue
-                        val nodeId = obj.get("id")?.asLong
-                        val tags = obj.getAsJsonObject("tags") ?: continue
-                        val name = tags.get("name")?.asString ?: continue
-                        val ref = tags.get("ref")?.asString
-                            ?: tags.get("gtfs:stop_id")?.asString
-                            ?: tags.get("local_ref")?.asString
-                            ?: ""
-                        val routeRef = tags.get("route_ref")?.asString
-                            ?: tags.get("lines")?.asString
-                            ?: ""
-                        val linesList = nodeId?.let { nodeRoutes[it] }?.toList()?.takeIf { it.isNotEmpty() }
-                            ?: routeRef.split(";", ",", "/")
-                                .map { it.trim() }
-                                .filter { it.isNotEmpty() }
-
-                        val stopLat = obj.get("lat")?.asDouble
-                        val stopLng = obj.get("lon")?.asDouble
-
-                        results.add(
-                            EnrichedStop(
-                                stop = AtmStop(
-                                    code = ref.trim(),
-                                    customerCode = ref.trim(),
-                                    description = name,
-                                    location = StopLocation(lng = stopLng, lat = stopLat)
-                                ),
-                                osmLines = linesList
-                            )
-                        )
-                    }
-                    if (results.isNotEmpty()) {
-                        return@withContext results.distinctBy { "${it.stop.description}_${it.stop.code}" }
-                    }
-                } catch (e: Exception) {
-                    lastError = e
+            val responseBody = raceOverpass(query)
+            val root = JsonParser.parseString(responseBody).asJsonObject
+            val elements = root.getAsJsonArray("elements")
+                ?: return@withContext emptyList()
+            // Linee per fermata, ricavate dalle relation di tipo route (members)
+            val nodeRoutes = mutableMapOf<Long, MutableSet<String>>()
+            for (el in elements) {
+                val obj = el.asJsonObject
+                if (obj.get("type")?.asString != "relation") continue
+                val lineRef = obj.getAsJsonObject("tags")?.get("ref")?.asString?.trim()
+                if (lineRef.isNullOrEmpty()) continue
+                val members = obj.getAsJsonArray("members") ?: continue
+                for (m in members) {
+                    val mObj = m.asJsonObject
+                    if (mObj.get("type")?.asString != "node") continue
+                    val nodeId = mObj.get("ref")?.asLong ?: continue
+                    nodeRoutes.getOrPut(nodeId) { linkedSetOf() }.add(lineRef)
                 }
             }
-            throw Exception("Server fermate occupati (${lastError?.message ?: "riprova"})")
+
+            val results = mutableListOf<EnrichedStop>()
+
+            for (el in elements) {
+                val obj = el.asJsonObject
+                if (obj.get("type")?.asString != "node") continue
+                val nodeId = obj.get("id")?.asLong
+                val tags = obj.getAsJsonObject("tags") ?: continue
+                val name = tags.get("name")?.asString ?: continue
+                val ref = tags.get("ref")?.asString
+                    ?: tags.get("gtfs:stop_id")?.asString
+                    ?: tags.get("local_ref")?.asString
+                    ?: ""
+                val routeRef = tags.get("route_ref")?.asString
+                    ?: tags.get("lines")?.asString
+                    ?: ""
+                val linesList = nodeId?.let { nodeRoutes[it] }?.toList()?.takeIf { it.isNotEmpty() }
+                    ?: routeRef.split(";", ",", "/")
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+
+                val stopLat = obj.get("lat")?.asDouble
+                val stopLng = obj.get("lon")?.asDouble
+
+                results.add(
+                    EnrichedStop(
+                        stop = AtmStop(
+                            code = ref.trim(),
+                            customerCode = ref.trim(),
+                            description = name,
+                            location = StopLocation(lng = stopLng, lat = stopLat)
+                        ),
+                        osmLines = linesList
+                    )
+                )
+            }
+            return@withContext results.distinctBy { "${it.stop.description}_${it.stop.code}" }
         }
 
     // 2. Tempi reali per singola fermata via proxy.ashx
@@ -293,5 +326,13 @@ class AtmNetworkClient(context: Context) {
 
     companion object {
         private const val CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000 // 7 giorni
+        private const val LAST_KEY = "stops_last"
+        private const val LAST_MAX_DIST_M = 1500f
+        private val OVERPASS_MIRRORS = listOf(
+            "https://overpass-api.de/api/interpreter",
+            "https://overpass.kumi.systems/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter",
+            "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
+        )
     }
 }
