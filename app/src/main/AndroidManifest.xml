@@ -11,7 +11,7 @@
         android:icon="@drawable/ic_launcher_tram"
         android:label="ATM Live"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.DayNight.NoActionBar">
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
         <activity
             android:name=".ui.MainActivity"
