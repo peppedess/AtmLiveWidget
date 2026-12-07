@@ -7,6 +7,7 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import com.peppe.atmlive.api.AtmNetworkClient
+import com.peppe.atmlive.api.Schedule
 import com.peppe.atmlive.model.WidgetDepartureItem
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -90,21 +91,24 @@ class TransitRepository(private val context: Context) {
                                         )
                                     )
                                 }
-                            } else if (enriched.osmLines.isNotEmpty()) {
-                                enriched.osmLines.forEach { lineNum ->
+                            }
+                            if (stopItems.isEmpty()) {
+                                // Niente tempi reali: orari programmati dal GTFS incluso nell'app
+                                Schedule.next(context, code).take(4).forEach { dep ->
                                     stopItems.add(
                                         WidgetDepartureItem(
                                             stopName = stopTitle,
                                             distanceMeters = dist,
-                                            lineCode = lineNum,
-                                            direction = stopTitle,
-                                            waitTime = "Orario prog.",
+                                            lineCode = dep.line,
+                                            direction = dep.headsign.ifBlank { stopTitle },
+                                            waitTime = if (dep.minutesAway == 0) "ora*" else "${dep.minutesAway} min*",
                                             stopCode = code
                                         )
                                     )
                                 }
-                            } else {
-                                // Nessun tempo disponibile: mostra comunque la fermata, il tocco apre ATM
+                            }
+                            if (stopItems.isEmpty()) {
+                                // Nessun dato: mostra comunque la fermata, il tocco apre ATM
                                 stopItems.add(
                                     WidgetDepartureItem(
                                         stopName = if (code.isNotBlank()) "Fermata $code" else stopTitle,
@@ -120,7 +124,7 @@ class TransitRepository(private val context: Context) {
                         }
                     }.awaitAll().flatten()
                 }
-                Result.success(items.take(12))
+                Result.success(items.take(20))
             }
             result ?: Result.failure(Exception("Rete lenta: tocca ↻ per riprovare"))
         } catch (e: Exception) {

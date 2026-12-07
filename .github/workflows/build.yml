@@ -24,6 +24,7 @@ jobs:
           mkdir -p app/src/main/assets
           curl -fsSL --retry 3 -m 300 -o /tmp/gtfs.zip https://dati.comune.milano.it/gtfs.zip
           python3 scripts/build_stops_asset.py /tmp/gtfs.zip app/src/main/assets/stops.tsv
+          python3 scripts/build_schedule_assets.py /tmp/gtfs.zip app/src/main/assets
       - name: Generate Gradle Wrapper & Build APK
         run: |
           gradle wrapper --gradle-version 8.7
