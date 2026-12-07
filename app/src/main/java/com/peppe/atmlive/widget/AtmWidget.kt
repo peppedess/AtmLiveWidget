@@ -1,6 +1,8 @@
 package com.peppe.atmlive.widget
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -14,6 +16,7 @@ import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
@@ -35,11 +38,14 @@ class AtmWidget : GlanceAppWidget() {
         val result = repo.fetchLiveDepartures(radiusMeters = 650)
         val updateTime = SimpleDateFormat("HH:mm", Locale.ITALY).format(Date())
 
+        val openAtm = atmIntent(context)
+
         provideContent {
             GlanceTheme {
                 WidgetContent(
                     result = result,
-                    updateTime = updateTime
+                    updateTime = updateTime,
+                    openAtm = openAtm
                 )
             }
         }
@@ -49,7 +55,8 @@ class AtmWidget : GlanceAppWidget() {
 @Composable
 private fun WidgetContent(
     result: Result<List<WidgetDepartureItem>>,
-    updateTime: String
+    updateTime: String,
+    openAtm: Intent
 ) {
     Column(
         modifier = GlanceModifier
@@ -96,7 +103,7 @@ private fun WidgetContent(
                 } else {
                     LazyColumn(modifier = GlanceModifier.fillMaxSize()) {
                         items(departures) { item ->
-                            DepartureRow(item)
+                            DepartureRow(item, openAtm)
                         }
                     }
                 }
@@ -114,10 +121,11 @@ private fun WidgetContent(
 }
 
 @Composable
-private fun DepartureRow(item: WidgetDepartureItem) {
+private fun DepartureRow(item: WidgetDepartureItem, openAtm: Intent) {
     Row(
         modifier = GlanceModifier
             .fillMaxWidth()
+            .clickable(actionStartActivity(openAtm))
             .padding(vertical = 4.dp)
             .background(GlanceTheme.colors.surfaceVariant)
             .cornerRadius(12.dp)
@@ -174,6 +182,15 @@ private fun DepartureRow(item: WidgetDepartureItem) {
             )
         )
     }
+}
+
+private const val ATM_APP_PACKAGE = "it.atm.appmobile"
+
+/** App ufficiale ATM se installata, altrimenti GiroMilano nel browser. */
+private fun atmIntent(context: Context): Intent {
+    val app = context.packageManager.getLaunchIntentForPackage(ATM_APP_PACKAGE)
+    val intent = app ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://giromilano.atm.it/"))
+    return intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 }
 
 class RefreshWidgetAction : ActionCallback {

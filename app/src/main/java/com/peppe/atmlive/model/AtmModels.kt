@@ -40,5 +40,6 @@ data class WidgetDepartureItem(
     val distanceMeters: Int,
     val lineCode: String,
     val direction: String,
-    val waitTime: String
+    val waitTime: String,
+    val stopCode: String = ""
 )

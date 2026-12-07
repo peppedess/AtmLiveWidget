@@ -85,7 +85,8 @@ class TransitRepository(private val context: Context) {
                                             distanceMeters = dist,
                                             lineCode = lineCode,
                                             direction = dest,
-                                            waitTime = wait
+                                            waitTime = wait,
+                                            stopCode = code
                                         )
                                     )
                                 }
@@ -97,21 +98,29 @@ class TransitRepository(private val context: Context) {
                                             distanceMeters = dist,
                                             lineCode = lineNum,
                                             direction = stopTitle,
-                                            waitTime = "Orario prog."
+                                            waitTime = "Orario prog.",
+                                            stopCode = code
                                         )
                                     )
                                 }
+                            } else {
+                                // Nessun tempo disponibile: mostra comunque la fermata, il tocco apre ATM
+                                stopItems.add(
+                                    WidgetDepartureItem(
+                                        stopName = if (code.isNotBlank()) "Fermata $code" else stopTitle,
+                                        distanceMeters = dist,
+                                        lineCode = "ATM",
+                                        direction = stopTitle,
+                                        waitTime = "Apri ›",
+                                        stopCode = code
+                                    )
+                                )
                             }
                             stopItems
                         }
                     }.awaitAll().flatten()
                 }
-                val liveError = client.lastLiveError
-                if (items.isEmpty() && liveError != null) {
-                    Result.failure(Exception("Tempi ATM non disponibili ($liveError)"))
-                } else {
-                    Result.success(items.take(12))
-                }
+                Result.success(items.take(12))
             }
             result ?: Result.failure(Exception("Rete lenta: tocca ↻ per riprovare"))
         } catch (e: Exception) {
