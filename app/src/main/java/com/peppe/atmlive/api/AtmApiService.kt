@@ -1,23 +1,69 @@
 package com.peppe.atmlive.api
 
+import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.JsonParser
+import com.google.gson.reflect.TypeToken
 import com.peppe.atmlive.model.AtmStop
 import com.peppe.atmlive.model.StopDetailsResponse
 import com.peppe.atmlive.model.StopLocation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.InetAddress
 import java.net.URLEncoder
+import java.net.UnknownHostException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-class AtmNetworkClient {
+class AtmNetworkClient(context: Context) {
     private val gson = Gson()
+    private val prefs = context.applicationContext
+        .getSharedPreferences("atm_stops_cache", Context.MODE_PRIVATE)
+
+    // DNS di sistema, con fallback DNS-over-HTTPS di Google se il DNS della rete non risponde.
+    // Nota: non aggira le restrizioni di rete in background di Android (Doze/App Standby).
+    private val resilientDns = object : Dns {
+        private val dohClient = OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
+
+        override fun lookup(hostname: String): List<InetAddress> {
+            return try {
+                Dns.SYSTEM.lookup(hostname)
+            } catch (e: UnknownHostException) {
+                try {
+                    val req = Request.Builder()
+                        .url("https://8.8.8.8/resolve?name=$hostname&type=A")
+                        .header("Accept", "application/dns-json")
+                        .build()
+                    val body = dohClient.newCall(req).execute().use { it.body?.string() } ?: throw e
+                    val answers = JsonParser.parseString(body).asJsonObject.getAsJsonArray("Answer") ?: throw e
+                    val ips = mutableListOf<InetAddress>()
+                    for (ans in answers) {
+                        val obj = ans.asJsonObject
+                        if (obj.get("type")?.asInt == 1) {
+                            val ip = obj.get("data")?.asString ?: continue
+                            ips.add(InetAddress.getByName(ip))
+                        }
+                    }
+                    if (ips.isEmpty()) throw e
+                    ips
+                } catch (_: Exception) {
+                    throw e
+                }
+            }
+        }
+    }
+
     private val httpClient = OkHttpClient.Builder()
+        .dns(resilientDns)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
@@ -26,6 +72,61 @@ class AtmNetworkClient {
         val stop: AtmStop,
         val osmLines: List<String>
     )
+
+    // ---- Cache locale delle fermate (le fermate cambiano raramente) ----
+
+    private fun cacheKey(lat: Double, lng: Double, radiusMeters: Int): String =
+        String.format(Locale.US, "stops_%.3f_%.3f_r%d", lat, lng, radiusMeters)
+
+    private fun saveCache(key: String, list: List<EnrichedStop>) {
+        if (list.isEmpty()) return
+        prefs.edit()
+            .putString(key, gson.toJson(list))
+            .putLong("${key}_ts", System.currentTimeMillis())
+            .apply()
+    }
+
+    private fun loadCache(key: String): List<EnrichedStop> {
+        val json = prefs.getString(key, null) ?: return emptyList()
+        return try {
+            val type = object : TypeToken<List<EnrichedStop>>() {}.type
+            gson.fromJson<List<EnrichedStop>>(json, type)
+                ?.filter { it.stop?.description != null }
+                ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun isCacheFresh(key: String): Boolean =
+        System.currentTimeMillis() - prefs.getLong("${key}_ts", 0L) < CACHE_TTL_MS
+
+    // Punto d'ingresso: cache valida -> proxy ATM -> Overpass -> cache scaduta
+    suspend fun getNearbyStops(lat: Double, lng: Double, radiusMeters: Int): List<EnrichedStop> =
+        withContext(Dispatchers.IO) {
+            val key = cacheKey(lat, lng, radiusMeters)
+            val cached = loadCache(key)
+            if (cached.isNotEmpty() && isCacheFresh(key)) return@withContext cached
+
+            var fresh = getNearbyStopsAtmProxy(lat, lng, radiusMeters)
+            var overpassError: Exception? = null
+            if (fresh.isEmpty()) {
+                fresh = try {
+                    getNearbyStopsOverpass(lat, lng, radiusMeters)
+                } catch (e: Exception) {
+                    overpassError = e
+                    emptyList()
+                }
+            }
+
+            if (fresh.isNotEmpty()) {
+                saveCache(key, fresh)
+                return@withContext fresh
+            }
+            if (cached.isNotEmpty()) return@withContext cached // meglio dati vecchi che niente
+            overpassError?.let { throw it }
+            emptyList()
+        }
 
     // 1A. Prova prima il proxy ufficiale ATM per le fermate intorno al GPS
     suspend fun getNearbyStopsAtmProxy(lat: Double, lng: Double, radiusMeters: Int): List<EnrichedStop> =
@@ -71,15 +172,15 @@ class AtmNetworkClient {
         withContext(Dispatchers.IO) {
             val mirrors = listOf(
                 "https://overpass.kumi.systems/api/interpreter",
-                "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-                "https://overpass-api.de/api/interpreter"
+                "https://overpass-api.de/api/interpreter",
+                "https://overpass.private.coffee/api/interpreter"
             )
 
             val query = "[out:json][timeout:8];(" +
                 "node[\"public_transport\"=\"platform\"](around:$radiusMeters,$lat,$lng);" +
                 "node[\"highway\"=\"bus_stop\"](around:$radiusMeters,$lat,$lng);" +
                 "node[\"railway\"=\"tram_stop\"](around:$radiusMeters,$lat,$lng);" +
-                ");out body;"
+                ")->.stops;.stops out body;rel(bn.stops)[\"type\"=\"route\"];out body;"
             val encodedBody = "data=" + URLEncoder.encode(query, "UTF-8")
 
             var lastError: Exception? = null
@@ -100,10 +201,28 @@ class AtmNetworkClient {
 
                     val root = JsonParser.parseString(responseBody).asJsonObject
                     val elements = root.getAsJsonArray("elements") ?: continue
+                    // Linee per fermata, ricavate dalle relation di tipo route (members)
+                    val nodeRoutes = mutableMapOf<Long, MutableSet<String>>()
+                    for (el in elements) {
+                        val obj = el.asJsonObject
+                        if (obj.get("type")?.asString != "relation") continue
+                        val lineRef = obj.getAsJsonObject("tags")?.get("ref")?.asString?.trim()
+                        if (lineRef.isNullOrEmpty()) continue
+                        val members = obj.getAsJsonArray("members") ?: continue
+                        for (m in members) {
+                            val mObj = m.asJsonObject
+                            if (mObj.get("type")?.asString != "node") continue
+                            val nodeId = mObj.get("ref")?.asLong ?: continue
+                            nodeRoutes.getOrPut(nodeId) { linkedSetOf() }.add(lineRef)
+                        }
+                    }
+
                     val results = mutableListOf<EnrichedStop>()
 
                     for (el in elements) {
                         val obj = el.asJsonObject
+                        if (obj.get("type")?.asString != "node") continue
+                        val nodeId = obj.get("id")?.asLong
                         val tags = obj.getAsJsonObject("tags") ?: continue
                         val name = tags.get("name")?.asString ?: continue
                         val ref = tags.get("ref")?.asString
@@ -113,9 +232,10 @@ class AtmNetworkClient {
                         val routeRef = tags.get("route_ref")?.asString
                             ?: tags.get("lines")?.asString
                             ?: ""
-                        val linesList = routeRef.split(";", ",", "/")
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
+                        val linesList = nodeId?.let { nodeRoutes[it] }?.toList()?.takeIf { it.isNotEmpty() }
+                            ?: routeRef.split(";", ",", "/")
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
 
                         val stopLat = obj.get("lat")?.asDouble
                         val stopLng = obj.get("lon")?.asDouble
@@ -170,4 +290,8 @@ class AtmNetworkClient {
                 null
             }
         }
+
+    companion object {
+        private const val CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000 // 7 giorni
+    }
 }

@@ -16,7 +16,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 class TransitRepository(private val context: Context) {
-    private val client = AtmNetworkClient()
+    private val client = AtmNetworkClient(context)
     private val fusedLocationClient = LocationServices.getFusedLocationProviderClient(context)
 
     @SuppressLint("MissingPermission")
@@ -32,11 +32,8 @@ class TransitRepository(private val context: Context) {
                     }
                     ?: return@withTimeoutOrNull Result.failure(Exception("Attiva GPS e permessi posizione"))
 
-                // 1. Cerca fermate intorno al GPS (ATM Proxy -> Overpass)
-                var enrichedStops = client.getNearbyStopsAtmProxy(location.latitude, location.longitude, radiusMeters)
-                if (enrichedStops.isEmpty()) {
-                    enrichedStops = client.getNearbyStopsOverpass(location.latitude, location.longitude, radiusMeters)
-                }
+                // 1. Fermate intorno al GPS (cache -> ATM Proxy -> Overpass -> cache scaduta)
+                val enrichedStops = client.getNearbyStops(location.latitude, location.longitude, radiusMeters)
 
                 if (enrichedStops.isEmpty()) {
                     return@withTimeoutOrNull Result.success(emptyList())
