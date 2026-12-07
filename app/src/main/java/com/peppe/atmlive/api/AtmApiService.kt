@@ -24,7 +24,7 @@ import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-class AtmNetworkClient(context: Context) {
+class AtmNetworkClient(private val context: Context) {
     private val gson = Gson()
     private val prefs = context.applicationContext
         .getSharedPreferences("atm_stops_cache", Context.MODE_PRIVATE)
@@ -124,6 +124,10 @@ class AtmNetworkClient(context: Context) {
     // Punto d'ingresso: cache valida -> proxy ATM -> Overpass -> cache scaduta
     suspend fun getNearbyStops(lat: Double, lng: Double, radiusMeters: Int): List<EnrichedStop> =
         withContext(Dispatchers.IO) {
+            // 0. Elenco fermate incluso nell'app: nessuna rete, nessun server da attendere
+            val offline = OfflineStops.nearby(context, lat, lng, radiusMeters)
+            if (offline.isNotEmpty()) return@withContext offline
+
             val key = cacheKey(lat, lng, radiusMeters)
             val cached = loadCache(key)
             if (cached.isNotEmpty() && isCacheFresh(key)) return@withContext cached
