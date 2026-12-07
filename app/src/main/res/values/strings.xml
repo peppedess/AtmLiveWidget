@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">ATM Live</string>
+    <string name="widget_desc">Tempi di attesa mezzi ATM Milano in base alla posizione GPS</string>
+</resources>
