@@ -24,13 +24,20 @@ class TransitRepository(private val context: Context) {
             ).await() ?: fusedLocationClient.lastLocation.await()
             ?: return Result.failure(Exception("Attiva GPS e permessi posizione"))
 
-            val enrichedStops = client.getNearbyStopsOverpass(location.latitude, location.longitude, radiusMeters)
+            // Prova prima ATM Proxy diretto, poi i mirror Overpass
+            var enrichedStops = client.getNearbyStopsAtmProxy(location.latitude, location.longitude, radiusMeters)
+            if (enrichedStops.isEmpty()) {
+                enrichedStops = client.getNearbyStopsOverpass(location.latitude, location.longitude, radiusMeters)
+            }
+
             if (enrichedStops.isEmpty()) {
                 return Result.success(emptyList())
             }
 
             val sortedStops = enrichedStops.map { item ->
-                val dist = if (item.stop.location?.lat != null && item.stop.location.lng != null) {
+                val dist = if (item.stop.distance != null && item.stop.distance > 0) {
+                    item.stop.distance.roundToInt()
+                } else if (item.stop.location?.lat != null && item.stop.location.lng != null) {
                     val results = FloatArray(1)
                     Location.distanceBetween(
                         location.latitude, location.longitude,
@@ -47,7 +54,7 @@ class TransitRepository(private val context: Context) {
             val items = mutableListOf<WidgetDepartureItem>()
             for ((enriched, dist) in sortedStops) {
                 val stop = enriched.stop
-                val code = stop.code ?: ""
+                val code = stop.code?.takeIf { it.isNotBlank() } ?: stop.customerCode ?: ""
                 val details = client.getStopLiveDetails(code)
                 val stopTitle = details?.description?.takeIf { it.isNotBlank() }
                     ?: stop.description
@@ -75,7 +82,6 @@ class TransitRepository(private val context: Context) {
                         )
                     }
                 } else if (enriched.osmLines.isNotEmpty()) {
-                    // Fallback se la palina non ha telecontrollo attivo al momento
                     enriched.osmLines.forEach { lineNum ->
                         items.add(
                             WidgetDepartureItem(
