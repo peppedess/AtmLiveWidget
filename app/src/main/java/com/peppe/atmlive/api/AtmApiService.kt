@@ -231,11 +231,14 @@ class AtmNetworkClient(context: Context) {
 
     suspend fun getNearbyStopsOverpass(lat: Double, lng: Double, radiusMeters: Int): List<EnrichedStop> =
         withContext(Dispatchers.IO) {
-            val query = "[out:json][timeout:5];(" +
+            // Query leggera (solo nodi fermata): la versione con le relation delle linee era
+            // troppo pesante e i server rispondevano 502/504. Le linee arrivano comunque dai
+            // tempi reali ATM; route_ref di OSM resta come ripiego.
+            val query = "[out:json][timeout:6];(" +
                 "node[\"public_transport\"=\"platform\"](around:$radiusMeters,$lat,$lng);" +
                 "node[\"highway\"=\"bus_stop\"](around:$radiusMeters,$lat,$lng);" +
                 "node[\"railway\"=\"tram_stop\"](around:$radiusMeters,$lat,$lng);" +
-                ")->.stops;.stops out body;rel(bn.stops)[\"type\"=\"route\"];out body;"
+                ");out body;"
 
             val responseBody = raceOverpass(query)
             val root = JsonParser.parseString(responseBody).asJsonObject
