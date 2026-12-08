@@ -17,12 +17,13 @@ android {
         versionName = "2.1.$run"
     }
 
-    // Firma fissa (chiave nei secrets del repo): gli aggiornamenti si installano sopra
+    // Firma fissa: chiave nel branch "signing", password nel secret SIGNING_PASSWORD: gli aggiornamenti si installano sopra
     val keystorePath = System.getenv("SIGNING_KEYSTORE")
     signingConfigs {
         if (keystorePath != null && file(keystorePath).exists()) {
             create("fixed") {
                 storeFile = file(keystorePath)
+                storeType = "pkcs12"
                 storePassword = System.getenv("SIGNING_PASSWORD")
                 keyAlias = "atmlive"
                 keyPassword = System.getenv("SIGNING_PASSWORD")

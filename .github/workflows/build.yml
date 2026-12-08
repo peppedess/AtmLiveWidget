@@ -30,14 +30,33 @@ jobs:
           python3 scripts/build_schedule_assets.py /tmp/gtfs.zip app/src/main/assets
       - name: Prepare signing key
         env:
-          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > /tmp/atmlive.jks
-            echo "SIGNING_KEYSTORE=/tmp/atmlive.jks" >> "$GITHUB_ENV"
-          else
-            echo "::warning::Nessuna chiave di firma nei secrets: APK firmato con chiave casuale"
+          if [ -z "$SIGNING_PASSWORD" ]; then
+            echo "::warning::Secret SIGNING_PASSWORD mancante: APK firmato con chiave casuale"
+            exit 0
           fi
+          KS=/tmp/signing/atmlive.p12
+          REMOTE="https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git"
+          # La chiave (cifrata con SIGNING_PASSWORD) vive nel branch "signing"
+          if git ls-remote --exit-code --heads "$REMOTE" signing >/dev/null 2>&1; then
+            git clone -q --depth 1 --branch signing "$REMOTE" /tmp/signing
+          else
+            mkdir -p /tmp/signing
+            keytool -genkeypair -storetype PKCS12 -keystore "$KS" -alias atmlive \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$SIGNING_PASSWORD" -keypass "$SIGNING_PASSWORD" \
+              -dname "CN=ATM Live, O=${{ github.repository_owner }}, C=IT"
+            cd /tmp/signing
+            git init -q -b signing
+            git config user.name "github-actions"
+            git config user.email "github-actions@users.noreply.github.com"
+            git add atmlive.p12
+            git commit -q -m "Chiave di firma (cifrata)"
+            git push -q "$REMOTE" signing
+          fi
+          echo "SIGNING_KEYSTORE=$KS" >> "$GITHUB_ENV"
       - name: Generate Gradle Wrapper & Build APK
         env:
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
