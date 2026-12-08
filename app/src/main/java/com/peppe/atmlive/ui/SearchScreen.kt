@@ -18,6 +18,8 @@ import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -70,6 +72,11 @@ fun SearchScreen(contentPadding: PaddingValues, onStop: (String) -> Unit, onLine
             },
             singleLine = true,
             shape = RoundedCornerShape(28.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent
+            ),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
         )
 
@@ -77,7 +84,8 @@ fun SearchScreen(contentPadding: PaddingValues, onStop: (String) -> Unit, onLine
             EmptyState(
                 icon = Icons.Outlined.TravelExplore,
                 title = "Cerca nella rete ATM",
-                body = "Scrivi il nome di una fermata (es. \"Duomo\", \"Sarca\"), il codice della palina o il numero di una linea (es. \"90\", \"M5\")."
+                body = "Scrivi il nome di una fermata (es. \"Duomo\", \"Sarca\"), il codice della palina o il numero di una linea (es. \"90\", \"M5\").",
+                shapeIndex = 4
             )
             return@Column
         }
@@ -117,13 +125,14 @@ fun SearchScreen(contentPadding: PaddingValues, onStop: (String) -> Unit, onLine
                             )
                         },
                         leadingContent = {
-                            Icon(
-                                modeIcon(lines.firstOrNull()?.let { TransitData.lines(context)[it]?.mode }),
-                                null,
-                                tint = MaterialTheme.colorScheme.primary
+                            ModeIconBadge(
+                                lines.firstOrNull()?.let { TransitData.lines(context)[it]?.mode },
+                                size = 40.dp,
+                                shapeIndex = stop.code.hashCode()
                             )
                         },
-                        modifier = Modifier.clickable { onStop(stop.code) }
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+                        modifier = Modifier.animateItem().clickable { onStop(stop.code) }
                     )
                 }
             }

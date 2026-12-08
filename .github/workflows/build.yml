@@ -20,7 +20,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '9.3.1'
       - name: Download ATM stops (GTFS Comune di Milano)
         continue-on-error: true
         run: |
@@ -28,9 +28,21 @@ jobs:
           curl -fsSL --retry 3 -m 300 -o /tmp/gtfs.zip https://dati.comune.milano.it/gtfs.zip
           python3 scripts/build_stops_asset.py /tmp/gtfs.zip app/src/main/assets/stops.tsv
           python3 scripts/build_schedule_assets.py /tmp/gtfs.zip app/src/main/assets
-      - name: Generate Gradle Wrapper & Build APK
+      - name: Prepare signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
         run: |
-          gradle wrapper --gradle-version 8.7
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > /tmp/atmlive.jks
+            echo "SIGNING_KEYSTORE=/tmp/atmlive.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Nessuna chiave di firma nei secrets: APK firmato con chiave casuale"
+          fi
+      - name: Generate Gradle Wrapper & Build APK
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          gradle wrapper --gradle-version 9.3.1
           ./gradlew assembleDebug --no-daemon --stacktrace
       - name: Upload APK
         uses: actions/upload-artifact@v4

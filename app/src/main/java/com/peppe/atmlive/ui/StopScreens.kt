@@ -34,7 +34,12 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.FilledTonalIconToggleButton
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.animateContentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -65,7 +70,7 @@ import kotlinx.coroutines.withContext
 import java.time.LocalTime
 import java.time.ZoneId
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun StopDetailScreen(code: String, onBack: () -> Unit, onLine: (String) -> Unit) {
     val context = LocalContext.current
@@ -100,15 +105,21 @@ fun StopDetailScreen(code: String, onBack: () -> Unit, onLine: (String) -> Unit)
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            LargeTopAppBar(
+            LargeFlexibleTopAppBar(
                 title = { Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                subtitle = {
+                    Text(
+                        "Fermata $code" + if (lines.isNotEmpty()) " · ${lines.size} linee" else "",
+                        maxLines = 1
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Indietro") }
                 },
                 actions = {
                     IconButton(onClick = { refreshKey++ }) { Icon(Icons.Outlined.Refresh, "Aggiorna") }
-                    IconButton(onClick = { Favorites.toggle(context, code) }) {
-                        if (favorite) Icon(Icons.Filled.Favorite, "Rimuovi dai preferiti", tint = MaterialTheme.colorScheme.primary)
+                    FilledTonalIconToggleButton(checked = favorite, onCheckedChange = { Favorites.toggle(context, code) }) {
+                        if (favorite) Icon(Icons.Filled.Favorite, "Rimuovi dai preferiti")
                         else Icon(Icons.Outlined.FavoriteBorder, "Aggiungi ai preferiti")
                     }
                 },
@@ -125,13 +136,7 @@ fun StopDetailScreen(code: String, onBack: () -> Unit, onLine: (String) -> Unit)
         ) {
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
-                    Text(
-                        "Fermata $code",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                     if (lines.isNotEmpty()) {
-                        Spacer(Modifier.height(12.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -158,12 +163,19 @@ fun StopDetailScreen(code: String, onBack: () -> Unit, onLine: (String) -> Unit)
             }
 
             item {
-                ElevatedCard(Modifier.fillMaxWidth().padding(16.dp)) {
-                    Column(Modifier.padding(16.dp)) {
+                Card(
+                    shape = RoundedCornerShape(32.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                    modifier = Modifier.fillMaxWidth().padding(16.dp)
+                        .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())
+                ) {
+                    Column(Modifier.padding(20.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Prossimi passaggi", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            if (loading) CircularProgressIndicator(Modifier.height(20.dp).width(20.dp), strokeWidth = 2.dp)
+                            Text("Prossimi passaggi", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                            if (loading) LoadingIndicator(Modifier.height(32.dp).width(32.dp))
                         }
+                        Spacer(Modifier.height(6.dp))
+                        WaitLegend()
                         Spacer(Modifier.height(4.dp))
                         val d = departures
                         if (d != null) {
@@ -186,7 +198,7 @@ fun StopDetailScreen(code: String, onBack: () -> Unit, onLine: (String) -> Unit)
             }
 
             if (timetable.isNotEmpty()) {
-                item { SectionTitle("Orario di oggi", topPadding = 4.dp) }
+                item { SectionTitle("Orario completo di oggi · tocca una linea", topPadding = 4.dp) }
                 items(timetable, key = { "${it.line}|${it.headsign}" }) { t ->
                     TimetableCard(t, onLine = { onLine(t.line) })
                 }
@@ -204,15 +216,17 @@ private fun TimetableCard(t: Schedule.Timetable, onLine: () -> Unit) {
 
     Card(
         onClick = { expanded = !expanded },
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+            .animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 LineBadge(t.line, modifier = Modifier.clickable(onClick = onLine))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(t.headsign.ifBlank { "—" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("→ " + t.headsign.ifBlank { "—" }.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         if (upcoming.isEmpty()) "Servizio terminato per oggi"
                         else "Prossime: " + upcoming.take(3).joinToString("  ") { AppData.formatClock(it) },
@@ -280,7 +294,8 @@ fun FavoritesScreen(contentPadding: PaddingValues, onStop: (String) -> Unit) {
             icon = Icons.Outlined.FavoriteBorder,
             title = "Nessuna fermata preferita",
             body = "Apri una fermata e tocca il cuore per ritrovarla qui con i prossimi passaggi.",
-            modifier = Modifier.padding(contentPadding)
+            modifier = Modifier.padding(contentPadding),
+            shapeIndex = 5
         )
         return
     }
@@ -294,9 +309,9 @@ fun FavoritesScreen(contentPadding: PaddingValues, onStop: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        item { SourceNote(live = false, modifier = Modifier.padding(horizontal = 4.dp)) }
+        item { WaitLegend(modifier = Modifier.padding(horizontal = 4.dp)) }
         items(items, key = { it.stop.stop.code }) { item ->
-            NearbyStopCard(item, onClick = { onStop(item.stop.stop.code) })
+            NearbyStopCard(item, onClick = { onStop(item.stop.stop.code) }, modifier = Modifier.animateItem())
         }
     }
 }
