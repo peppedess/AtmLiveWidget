@@ -2,7 +2,9 @@ package com.peppe.atmlive.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -22,8 +24,8 @@ private val LightColors = lightColorScheme(
     onPrimaryContainer = Color(0xFF360F00),
     secondary = Color(0xFF77574A),
     secondaryContainer = Color(0xFFFFDBCF),
-    tertiary = Color(0xFF6A5E2F),
-    tertiaryContainer = Color(0xFFF3E2A7),
+    tertiary = Color(0xFF4F6427),
+    tertiaryContainer = Color(0xFFD1EB9E),
     background = Color(0xFFFFF8F6),
     surface = Color(0xFFFFF8F6),
 )
@@ -35,12 +37,13 @@ private val DarkColors = darkColorScheme(
     onPrimaryContainer = Color(0xFFFFDBCC),
     secondary = Color(0xFFE7BEAD),
     secondaryContainer = Color(0xFF5D4034),
-    tertiary = Color(0xFFD6C68D),
-    tertiaryContainer = Color(0xFF524619),
+    tertiary = Color(0xFFB5CF85),
+    tertiaryContainer = Color(0xFF384C12),
     background = Color(0xFF1A110E),
     surface = Color(0xFF1A110E),
 )
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AtmTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
@@ -53,8 +56,16 @@ fun AtmTheme(content: @Composable () -> Unit) {
     }
     val base = Typography()
     val typography = base.copy(
+        displaySmall = base.displaySmall.copy(fontWeight = FontWeight.Bold),
+        headlineMedium = base.headlineMedium.copy(fontWeight = FontWeight.Bold),
+        headlineSmall = base.headlineSmall.copy(fontWeight = FontWeight.Bold),
         titleLarge = base.titleLarge.copy(fontWeight = FontWeight.SemiBold),
         titleMedium = base.titleMedium.copy(fontWeight = FontWeight.SemiBold),
     )
-    MaterialTheme(colorScheme = colors, typography = typography, content = content)
+    MaterialExpressiveTheme(
+        colorScheme = colors,
+        motionScheme = MotionScheme.expressive(),
+        typography = typography,
+        content = content
+    )
 }

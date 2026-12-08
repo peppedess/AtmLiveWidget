@@ -23,7 +23,8 @@ data class UiDeparture(
     val headsign: String,
     val minutes: Int?,
     val label: String,
-    val live: Boolean
+    val live: Boolean,
+    val clock: String? = null
 )
 
 data class StopDepartures(val departures: List<UiDeparture>, val live: Boolean)
@@ -43,7 +44,8 @@ object AppData {
                 headsign = it.headsign,
                 minutes = it.minutesAway,
                 label = if (it.minutesAway == 0) "ora" else "${it.minutesAway} min",
-                live = false
+                live = false,
+                clock = it.clock
             )
         }
 

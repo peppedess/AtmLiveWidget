@@ -7,6 +7,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.unit.IntOffset
+import com.peppe.atmlive.api.OfflineStops
+import com.peppe.atmlive.api.TransitData
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -29,8 +41,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,15 +72,26 @@ sealed interface Dest {
     data class Line(val line: String) : Dest
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AtmApp(openStop: String?, onStopOpened: () -> Unit) {
     val context = LocalContext.current
-    LaunchedEffect(Unit) { Favorites.load(context) }
+    LaunchedEffect(Unit) {
+        Favorites.load(context)
+        // Precarica i dati in memoria: le schermate si aprono subito
+        withContext(Dispatchers.Default) {
+            OfflineStops.all(context)
+            TransitData.lines(context)
+            TransitData.routes(context)
+            Schedule.validity(context)
+        }
+    }
 
     var tab by rememberSaveable { mutableStateOf(Tab.NEARBY) }
     val stack = remember { mutableStateListOf<Dest>() }
     var showInfo by remember { mutableStateOf(false) }
+    val tabStates = rememberSaveableStateHolder()
+    val lastDepth = remember { intArrayOf(0) }
 
     // Apertura di una fermata dal widget
     LaunchedEffect(openStop) {
@@ -82,55 +103,86 @@ fun AtmApp(openStop: String?, onStopOpened: () -> Unit) {
     }
 
     BackHandler(enabled = stack.isNotEmpty()) { stack.removeAt(stack.lastIndex) }
+    BackHandler(enabled = stack.isEmpty() && tab != Tab.NEARBY) { tab = Tab.NEARBY }
     val openStopFn: (String) -> Unit = { stack.add(Dest.Stop(it)) }
     val openLineFn: (String) -> Unit = { stack.add(Dest.Line(it)) }
+    val back: () -> Unit = { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
 
-    AnimatedContent(
-        targetState = stack.lastOrNull(),
-        transitionSpec = {
-            (slideInHorizontally { it / 4 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 8 } + fadeOut())
-        },
-        label = "nav"
-    ) { dest ->
-        when (dest) {
-            is Dest.Stop -> StopDetailScreen(
-                code = dest.code,
-                onBack = { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) },
-                onLine = openLineFn
-            )
-            is Dest.Line -> LineDetailScreen(
-                line = dest.line,
-                onBack = { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) },
-                onStop = openStopFn
-            )
-            null -> Scaffold(
-                topBar = {
-                    TopAppBar(
-                        title = { Text(if (tab == Tab.NEARBY) "ATM Live" else tab.title) },
-                        actions = {
-                            IconButton(onClick = { showInfo = true }) { Icon(Icons.Outlined.Info, "Informazioni") }
-                        }
-                    )
-                },
-                bottomBar = {
-                    NavigationBar {
-                        Tab.entries.forEach { t ->
-                            NavigationBarItem(
-                                selected = t == tab,
-                                onClick = { tab = t },
-                                icon = { Icon(if (t == tab) t.selectedIcon else t.icon, null) },
-                                label = { Text(t.title) }
-                            )
-                        }
+    val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+
+    Box(Modifier.fillMaxSize()) {
+        // La Home resta sempre in memoria (niente ricaricamenti tornando indietro)
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            if (tab == Tab.NEARBY) "ATM Live" else tab.title,
+                            style = MaterialTheme.typography.headlineSmall
+                        )
+                    },
+                    actions = {
+                        IconButton(onClick = { showInfo = true }) { Icon(Icons.Outlined.Info, "Informazioni") }
+                    }
+                )
+            },
+            bottomBar = {
+                ShortNavigationBar {
+                    Tab.entries.forEach { t ->
+                        ShortNavigationBarItem(
+                            selected = t == tab,
+                            onClick = { tab = t },
+                            icon = { Icon(if (t == tab) t.selectedIcon else t.icon, null) },
+                            label = { Text(t.title) }
+                        )
                     }
                 }
-            ) { padding ->
-                when (tab) {
-                    Tab.NEARBY -> NearbyScreen(padding, onStop = openStopFn)
-                    Tab.SEARCH -> SearchScreen(padding, onStop = openStopFn, onLine = openLineFn)
-                    Tab.LINES -> LinesScreen(padding, onLine = openLineFn)
-                    Tab.FAVORITES -> FavoritesScreen(padding, onStop = openStopFn)
+            }
+        ) { padding ->
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = {
+                    val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                    (slideInHorizontally(spatial) { dir * it / 5 } + fadeIn(effects)) togetherWith
+                        (slideOutHorizontally(spatial) { -dir * it / 5 } + fadeOut(effects))
+                },
+                label = "tabs"
+            ) { t ->
+                tabStates.SaveableStateProvider(t.name) {
+                    when (t) {
+                        Tab.NEARBY -> NearbyScreen(padding, onStop = openStopFn)
+                        Tab.SEARCH -> SearchScreen(padding, onStop = openStopFn, onLine = openLineFn)
+                        Tab.LINES -> LinesScreen(padding, onLine = openLineFn)
+                        Tab.FAVORITES -> FavoritesScreen(padding, onStop = openStopFn)
+                    }
                 }
+            }
+        }
+
+        // Schermate di dettaglio sopra la Home
+        AnimatedContent(
+            targetState = stack.lastOrNull(),
+            transitionSpec = {
+                // Avanti se la pila è cresciuta, indietro se si è ridotta
+                val forward = stack.size >= lastDepth[0]
+                lastDepth[0] = stack.size
+                if (forward) {
+                    (slideInHorizontally(spatial) { it } + fadeIn(effects)) togetherWith fadeOut(effects)
+                } else {
+                    fadeIn(effects) togetherWith (slideOutHorizontally(spatial) { it } + fadeOut(effects))
+                }
+            },
+            label = "detail"
+        ) { dest ->
+            when (dest) {
+                is Dest.Stop -> Surface(Modifier.fillMaxSize()) {
+                    StopDetailScreen(code = dest.code, onBack = back, onLine = openLineFn)
+                }
+                is Dest.Line -> Surface(Modifier.fillMaxSize()) {
+                    LineDetailScreen(line = dest.line, onBack = back, onStop = openStopFn)
+                }
+                null -> Spacer(Modifier)
             }
         }
     }
