@@ -11,7 +11,15 @@ import java.time.format.DateTimeFormatter
  * (assets/sched, generati in CI). Funziona offline.
  */
 object Schedule {
-    data class Departure(val line: String, val headsign: String, val minutesAway: Int)
+    data class Departure(val line: String, val headsign: String, val minutesAway: Int) {
+        /** Orario di partenza (HH:mm) calcolato da adesso. */
+        val clock: String
+            get() = LocalDateTime.now(ZONE).plusMinutes(minutesAway.toLong())
+                .format(DateTimeFormatter.ofPattern("HH:mm"))
+    }
+
+    /** Orario completo di oggi per una linea/destinazione: minuti dalla mezzanotte, ordinati. */
+    data class Timetable(val line: String, val headsign: String, val minutes: List<Int>)
 
     private val ZONE: ZoneId = ZoneId.of("Europe/Rome")
     private val FMT: DateTimeFormatter = DateTimeFormatter.BASIC_ISO_DATE
@@ -43,6 +51,44 @@ object Schedule {
     private fun activeOn(all: Map<LocalDate, Set<Int>>, day: LocalDate): Set<Int> {
         all[day]?.let { return it }
         return all.keys.filter { it.dayOfWeek == day.dayOfWeek }.maxOrNull()?.let { all[it] } ?: emptySet()
+    }
+
+    /** Validità dei dati inclusi: prima e ultima data del GTFS. */
+    fun validity(context: Context): Pair<LocalDate, LocalDate>? {
+        val all = services(context)
+        if (all.isEmpty()) return null
+        return all.keys.min() to all.keys.max()
+    }
+
+    fun timetable(context: Context, stopCode: String): List<Timetable> {
+        val rows = readStop(context, stopCode) ?: return emptyList()
+        val all = services(context)
+        if (all.isEmpty()) return emptyList()
+        val todayDate = LocalDate.now(ZONE)
+        val today = activeOn(all, todayDate)
+        val yesterday = activeOn(all, todayDate.minusDays(1))
+        val map = mutableMapOf<Pair<String, String>, MutableSet<Int>>()
+        for (p in rows) {
+            val svc = p[2].toIntOrNull() ?: continue
+            val mins = p[3].split(',').mapNotNull { it.toIntOrNull() }
+            val set = map.getOrPut(p[0] to p[1]) { sortedSetOf() }
+            if (svc in today) mins.filter { it < 1440 }.forEach { set += it }
+            if (svc in today) mins.filter { it >= 1440 }.forEach { set += it } // notte dopo le 24
+            if (svc in yesterday) mins.filter { it >= 1440 }.forEach { set += it - 1440 }
+        }
+        return map.filterValues { it.isNotEmpty() }
+            .map { (k, v) -> Timetable(k.first, k.second, v.toList().sorted()) }
+    }
+
+    private fun readStop(context: Context, stopCode: String): List<List<String>>? {
+        val safe = stopCode.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+        if (safe.isEmpty()) return null
+        return try {
+            context.assets.open("sched/$safe.tsv").bufferedReader().readLines()
+                .map { it.split('\t') }.filter { it.size >= 4 }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun next(context: Context, stopCode: String, windowMinutes: Int = 90, maxPerLine: Int = 2): List<Departure> {

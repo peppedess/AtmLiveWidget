@@ -336,6 +336,8 @@ class AtmNetworkClient(private val context: Context) {
     suspend fun getStopLiveDetails(stopCode: String): StopDetailsResponse? =
         withContext(Dispatchers.IO) {
             if (stopCode.isBlank()) return@withContext null
+            // Se ATM ha appena rifiutato l'accesso (403), non insistere per un po'
+            if (System.currentTimeMillis() < liveBlockedUntil) return@withContext null
             val code = URLEncoder.encode(stopCode.trim(), "UTF-8")
 
             val current = tryLive(liveRequest(Request.Builder()
@@ -348,12 +350,17 @@ class AtmNetworkClient(private val context: Context) {
                 .post(FormBody.Builder().add("url", "tpportal/geodata/pois/stops/$code").build())
                 .header("X-Requested-With", "XMLHttpRequest")))
             if (legacy != null) lastLiveError = null
+            else if (lastLiveError == "HTTP 403" || lastLiveError == "accesso negato") {
+                liveBlockedUntil = System.currentTimeMillis() + LIVE_BACKOFF_MS
+            }
             legacy
         }
 
     companion object {
         private const val CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000 // 7 giorni
         private const val LAST_KEY = "stops_last"
+        private const val LIVE_BACKOFF_MS = 15L * 60 * 1000
+        @Volatile private var liveBlockedUntil = 0L
         private const val LAST_MAX_DIST_M = 1500f
         private val OVERPASS_MIRRORS = listOf(
             "https://overpass-api.de/api/interpreter",

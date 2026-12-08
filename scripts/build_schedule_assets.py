@@ -6,13 +6,15 @@ Output:
   sched/services.tsv  -> AAAAMMGG<TAB>id1,id2,...   (servizi attivi per data)
   sched/<codice>.tsv  -> linea<TAB>destinazione<TAB>servizio<TAB>min1,min2,...
      (minuti dalla mezzanotte del giorno di servizio, possono superare 1440)
+  lines.tsv           -> linea<TAB>tipo<TAB>colore<TAB>colore_testo<TAB>nome lungo
+  linestops.tsv       -> linea<TAB>destinazione<TAB>codice1,codice2,... (percorso più frequente)
 """
 import csv
 import io
 import os
 import sys
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 
 src, out_dir = sys.argv[1], sys.argv[2]
@@ -41,8 +43,17 @@ with zipfile.ZipFile(src) as z:
         stop_code[sid] = (r.get("stop_code") or "").strip() or sid
 
     routes = {}
+    line_meta = {}
     for r in rows(z, "routes.txt"):
-        routes[r["route_id"].strip()] = (r.get("route_short_name") or "").strip() or (r.get("route_long_name") or "").strip()
+        short = (r.get("route_short_name") or "").strip() or (r.get("route_long_name") or "").strip()
+        routes[r["route_id"].strip()] = short
+        if short and short not in line_meta:
+            line_meta[short] = (
+                (r.get("route_type") or "3").strip(),
+                (r.get("route_color") or "").strip().upper(),
+                (r.get("route_text_color") or "").strip().upper(),
+                (r.get("route_long_name") or "").strip().replace("\t", " "),
+            )
 
     service_idx = {}
     trips = {}
@@ -77,6 +88,7 @@ with zipfile.ZipFile(src) as z:
 
     # Orari per fermata, raggruppati per linea/destinazione/servizio
     groups = defaultdict(list)
+    trip_stops = defaultdict(list)
     n = 0
     for r in rows(z, "stop_times.txt"):
         trip = trips.get(r["trip_id"].strip())
@@ -86,6 +98,11 @@ with zipfile.ZipFile(src) as z:
         h, m, *_ = t.split(":")
         code = stop_code.get(r["stop_id"].strip(), r["stop_id"].strip())
         groups[(code, trip)].append(int(h) * 60 + int(m))
+        try:
+            seq = int(r.get("stop_sequence") or 0)
+        except ValueError:
+            seq = 0
+        trip_stops[r["trip_id"].strip()].append((seq, code))
         n += 1
 
 by_stop = defaultdict(list)
@@ -102,6 +119,20 @@ with open(os.path.join(sched_dir, "services.tsv"), "w", encoding="utf-8") as f:
     for day in sorted(active):
         if active[day]:
             f.write(day.strftime("%Y%m%d") + "\t" + ",".join(map(str, sorted(active[day]))) + "\n")
+
+# Percorsi: per ogni linea e destinazione, la sequenza di fermate più frequente
+patterns = defaultdict(Counter)
+for trip_id, seq in trip_stops.items():
+    line, head, _ = trips[trip_id]
+    patterns[(line, head)][tuple(c for _, c in sorted(seq))] += 1
+with open(os.path.join(out_dir, "linestops.tsv"), "w", encoding="utf-8") as f:
+    for (line, head), counter in sorted(patterns.items()):
+        best = [c for i, c in enumerate(counter.most_common(1)[0][0]) if i == 0 or c != counter.most_common(1)[0][0][i - 1]]
+        f.write(f"{line}\t{head}\t{','.join(best)}\n")
+with open(os.path.join(out_dir, "lines.tsv"), "w", encoding="utf-8") as f:
+    for line, (rtype, color, text, long_name) in sorted(line_meta.items()):
+        f.write(f"{line}\t{rtype}\t{color}\t{text}\t{long_name}\n")
+print(f"{len(line_meta)} linee, {len(patterns)} percorsi")
 
 if n < 1000 or not active:
     sys.exit(f"GTFS incompleto: {n} passaggi, {len(active)} date")

@@ -10,7 +10,18 @@ import com.peppe.atmlive.model.StopLocation
  * del Comune di Milano). Permette di trovare le fermate vicine senza rete.
  */
 object OfflineStops {
-    private class Row(val code: String, val name: String, val lat: Double, val lng: Double)
+    data class Row(val code: String, val name: String, val lat: Double, val lng: Double)
+
+    private var byCodeIndex: Map<String, Row>? = null
+
+    fun all(context: Context): List<Row> = load(context)
+
+    fun byCode(context: Context, code: String): Row? {
+        byCodeIndex?.let { return it[code] }
+        val index = load(context).associateBy { it.code }
+        byCodeIndex = index
+        return index[code]
+    }
 
     @Volatile private var rows: List<Row>? = null
 
