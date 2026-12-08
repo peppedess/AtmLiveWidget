@@ -46,10 +46,15 @@ with zipfile.ZipFile(src) as z:
     line_meta = {}
     for r in rows(z, "routes.txt"):
         short = (r.get("route_short_name") or "").strip() or (r.get("route_long_name") or "").strip()
+        rtype = (r.get("route_type") or "3").strip()
+        # Le metro hanno lo stesso numero dei tram (es. "1"): le chiamiamo M1, M2, ...
+        if rtype == "1" or rtype.startswith("4"):
+            if short and not short.upper().startswith("M"):
+                short = "M" + short
         routes[r["route_id"].strip()] = short
         if short and short not in line_meta:
             line_meta[short] = (
-                (r.get("route_type") or "3").strip(),
+                rtype,
                 (r.get("route_color") or "").strip().upper(),
                 (r.get("route_text_color") or "").strip().upper(),
                 (r.get("route_long_name") or "").strip().replace("\t", " "),
